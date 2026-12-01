@@ -1,12 +1,14 @@
 # Audioscopy
 
-**A streaming audio measurement library for Rust.**
+**A streaming audio measurement library for Rust, with optional x87 and double-double precision.**
 
 Audioscopy measures the properties of decoded digital audio, from loudness and dynamics to spectral content, noise, effective resolution and stereo relationships. It is designed for applications that need detailed, repeatable measurements of individual recordings or entire albums, including music library managers, mastering and restoration software, audio conversion utilities, and automated quality-control systems.
 
 Audioscopy can help answer questions that file metadata alone cannot. Does a 24-bit recording use all 24 bits? Is there appreciable signal above 20 kHz? Does a high-resolution file contain evidence of a lower source sample rate? How much noise is present during quiet passages? How does the stereo image behave when summed to mono?
 
 The library operates on decoded PCM. Applications supply samples and receive structured measurements, including numerical data suitable for plotting. Audioscopy is independent of audio codecs, file formats, playback engines and user interfaces. It can analyze the same PCM regardless of whether it came from a FLAC file, a WAV file, a decoder, or a generated signal.
+
+For measurements where binary64 rounding matters, Audioscopy also provides wider arithmetic: genuine x87 80-bit extended precision on x86-64 Linux, and double-double arithmetic (a significand of about 106 bits) with AVX2 and NEON vector paths. These interfaces are built by default and chosen per analyzer; the ordinary measurements remain fast binary64. See [Higher-precision measurements](#higher-precision-measurements).
 
 ## What Audioscopy measures
 
@@ -42,6 +44,7 @@ Audioscopy is intended for high-resolution audio and large collections. It accep
 - **Streaming analysis.** Supply samples in chunks of any whole-frame length. Measurement state persists across chunk boundaries. A complete recording need never reside in memory.
 - **Selective computation.** Request only the measurements you need. Measurements share common computations where possible; unrelated FFTs, filters and observation histories are omitted.
 - **Numerical fidelity.** Conditioned K-weighting, numerically stable stereo statistics, compensated loudness energy accumulation and power-preserving spectral normalization reduce arithmetic errors without changing the intended measurements.
+- **Optional wider precision.** Correlation, the average and cross spectra, quiet-passage noise and integrated loudness are also available in x87 extended or double-double precision. Results keep the extra significance as binary64 limbs.
 - **CPU-specific acceleration.** Native scalar and SIMD paths support x86-64 and AArch64, including SSE2/AVX loudness filtering and binary64 NEON loudness filtering. Opt-in Cargo features add AVX2 and AVX-512 spectral kernels. RustFFT supplies architecture-specific FFT acceleration. Optional ISA paths use runtime feature detection and retain portable fallbacks.
 - **Bounded PCM storage.** FFT buffers, quiet-passage detection and loudness energy cells have bounded working storage. Retained time series, spectra and album reports consume memory according to the selected measurements and input geometry. Resource limits constrain observation histories.
 
@@ -57,6 +60,68 @@ Representative native qualification measurements for the optimized binary64 impl
 These are median results from five runs using Rust 1.99.1 with portable code generation. The deterministic fixture alternates active signals with quiet passages. Timings include analyzer initialization, ingestion, finalization and reading the selected results; they exclude decoding, disk I/O and fixture generation. Actual throughput depends on the hardware, selected measurements and audio content.
 
 [docs/performance.md](docs/performance.md) describes the method, gives more results and documents memory use.
+
+## Higher-precision measurements
+
+The `precision` module repeats selected measurements with wider arithmetic.
+It is separate from `Analyzer`: compiling it in does not change the ordinary
+measurements, their results or their working path.
+
+| Measurement | Interface |
+| --- | --- |
+| Stereo correlation | `precision::CorrelationAnalyzer` |
+| Average power spectrum | `precision::spectral::SpectrumAnalyzer` |
+| Stereo cross-spectrum | `precision::spectral::CrossSpectrumAnalyzer` |
+| Noise floor, noise by band, effective bits and peak-to-floor ratio of caller-selected quiet passages | `precision::spectral::QuietNoiseAnalyzer`, `QuietNoisePool` |
+| Integrated loudness (native profile) | `precision::loudness::WideLoudnessMeter` |
+
+Each analyzer takes a requested `Precision` and a backend. `Extended80` asks
+for at least the 64-bit significand of x87 extended precision; `DoubleDouble`
+asks for a double-double significand of about 106 bits. Genuine x87 is
+available on native x86-64 GNU/Linux builds. Double-double correlation is
+written in Rust and is available on every target. The spectrum, noise and
+loudness analyzers use native C11 kernels, built on x86-64 and AArch64
+GNU/Linux and macOS (see [Cargo features](#cargo-features)); the spectral
+analyzers can run double-double on AVX2 or NEON vector paths that reproduce
+the scalar double-double results exactly.
+With the `Auto` backend, `Extended80` uses x87 where available and otherwise
+double-double, and double-double spectra use an AVX2 or NEON path when the
+processor supports it. `Auto` never falls back to binary64; an explicit
+request that the build or processor cannot satisfy is a configuration error.
+
+```rust
+use audioscopy::{Encoding, Error, Format};
+use audioscopy::precision::{Backend, CorrelationAnalyzer, Precision};
+
+fn wide_correlation(pcm: &[f64]) -> Result<f64, Error> {
+    let format = Format {
+        sample_rate: 96_000,
+        channels: 2,
+        encoding: Encoding::Float,
+        loudness_roles: None,
+    };
+    let mut analyzer =
+        CorrelationAnalyzer::new(format, Precision::DoubleDouble, Backend::Auto)?;
+    analyzer.push_interleaved(pcm)?;
+    let result = analyzer.finish()?;
+    // result.hi + result.lo carries the wider value; result.backend is the
+    // backend actually used.
+    Ok(result.hi)
+}
+```
+
+Results are returned as binary64 limbs, with a separate exponent for powers,
+so the additional significance is not rounded away; dB and LUFS presentations
+are binary64. Double-double keeps the binary64 exponent range. Wider
+arithmetic reduces rounding error in the computation. It does not recover
+information lost before measurement or remove an estimator's own limits, such
+as spectral leakage. Short-term loudness, loudness range, album results and
+the other measurements have no wider path.
+
+Wider arithmetic costs considerably more time; see
+[docs/performance.md](docs/performance.md#higher-precision-interfaces).
+[docs/measurements.md](docs/measurements.md#optional-higher-precision-interfaces)
+gives the definitions.
 
 ## Getting started
 
@@ -167,68 +232,6 @@ has eight bits, separate from the existing 25 measurements. See
 for the alignment search bounds, exact rounded-product and rational-gain
 semantics, phase-ambiguity checks, and the unweighted 1–40 Hz drift fixtures
 and numerical limits.
-
-## Higher-precision measurements
-
-The `precision` module repeats selected measurements with wider arithmetic.
-It is separate from `Analyzer`: compiling it in does not change the ordinary
-measurements, their results or their working path.
-
-| Measurement | Interface |
-| --- | --- |
-| Stereo correlation | `precision::CorrelationAnalyzer` |
-| Average power spectrum | `precision::spectral::SpectrumAnalyzer` |
-| Stereo cross-spectrum | `precision::spectral::CrossSpectrumAnalyzer` |
-| Noise floor, noise by band, effective bits and peak-to-floor ratio of caller-selected quiet passages | `precision::spectral::QuietNoiseAnalyzer`, `QuietNoisePool` |
-| Integrated loudness (native profile) | `precision::loudness::WideLoudnessMeter` |
-
-Each analyzer takes a requested `Precision` and a backend. `Extended80` asks
-for at least the 64-bit significand of x87 extended precision; `DoubleDouble`
-asks for a double-double significand of about 106 bits. Genuine x87 is
-available on native x86-64 GNU/Linux builds. Double-double correlation is
-written in Rust and is available on every target. The spectrum, noise and
-loudness analyzers use native C11 kernels, built on x86-64 and AArch64
-GNU/Linux and macOS (see [Cargo features](#cargo-features)); the spectral
-analyzers can run double-double on AVX2 or NEON vector paths that reproduce
-the scalar double-double results exactly.
-With the `Auto` backend, `Extended80` uses x87 where available and otherwise
-double-double, and double-double spectra use an AVX2 or NEON path when the
-processor supports it. `Auto` never falls back to binary64; an explicit
-request that the build or processor cannot satisfy is a configuration error.
-
-```rust
-use audioscopy::{Encoding, Error, Format};
-use audioscopy::precision::{Backend, CorrelationAnalyzer, Precision};
-
-fn wide_correlation(pcm: &[f64]) -> Result<f64, Error> {
-    let format = Format {
-        sample_rate: 96_000,
-        channels: 2,
-        encoding: Encoding::Float,
-        loudness_roles: None,
-    };
-    let mut analyzer =
-        CorrelationAnalyzer::new(format, Precision::DoubleDouble, Backend::Auto)?;
-    analyzer.push_interleaved(pcm)?;
-    let result = analyzer.finish()?;
-    // result.hi + result.lo carries the wider value; result.backend is the
-    // backend actually used.
-    Ok(result.hi)
-}
-```
-
-Results are returned as binary64 limbs, with a separate exponent for powers,
-so the additional significance is not rounded away; dB and LUFS presentations
-are binary64. Double-double keeps the binary64 exponent range. Wider
-arithmetic reduces rounding error in the computation. It does not recover
-information lost before measurement or remove an estimator's own limits, such
-as spectral leakage. Short-term loudness, loudness range, album results and
-the other measurements have no wider path.
-
-Wider arithmetic costs considerably more time; see
-[docs/performance.md](docs/performance.md#higher-precision-interfaces).
-[docs/measurements.md](docs/measurements.md#optional-higher-precision-interfaces)
-gives the definitions.
 
 ## Where Audioscopy is going
 
