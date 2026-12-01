@@ -42,12 +42,12 @@ Audioscopy is intended for high-resolution audio and large collections. It accep
 - **Streaming analysis.** Supply samples in chunks of any whole-frame length. Measurement state persists across chunk boundaries. A complete recording need never reside in memory.
 - **Selective computation.** Request only the measurements you need. Measurements share common computations where possible; unrelated FFTs, filters and observation histories are omitted.
 - **Numerical fidelity.** Conditioned K-weighting, numerically stable stereo statistics, compensated loudness energy accumulation and power-preserving spectral normalization reduce arithmetic errors without changing the intended measurements.
-- **CPU-specific acceleration.** Native scalar and SIMD paths support x86-64 and AArch64, including SSE2/AVX loudness filtering, wider AVX2/AVX-512 spectral kernels where enabled, and binary64 NEON loudness filtering. RustFFT supplies architecture-specific FFT acceleration. Optional ISA paths use runtime feature detection and retain portable fallbacks.
+- **CPU-specific acceleration.** Native scalar and SIMD paths support x86-64 and AArch64, including SSE2/AVX loudness filtering and binary64 NEON loudness filtering. Opt-in Cargo features add AVX2 and AVX-512 spectral kernels. RustFFT supplies architecture-specific FFT acceleration. Optional ISA paths use runtime feature detection and retain portable fallbacks.
 - **Bounded PCM storage.** FFT buffers, quiet-passage detection and loudness energy cells have bounded working storage. Retained time series, spectra and album reports consume memory according to the selected measurements and input geometry. Resource limits constrain observation histories.
 
 ### How fast is it?
 
-Representative native qualification measurements for the optimized binary64 implementation on a single logical CPU of an AMD Ryzen Threadripper 7970X:
+Representative native qualification measurements for the optimized binary64 implementation on a single logical CPU of an x86-64 Linux workstation with AVX2 and AVX-512:
 
 | 60 seconds of stereo, 24-bit PCM | 48 kHz | 768 kHz |
 | --- | ---: | ---: |
@@ -168,13 +168,75 @@ for the alignment search bounds, exact rounded-product and rational-gain
 semantics, phase-ambiguity checks, and the unweighted 1–40 Hz drift fixtures
 and numerical limits.
 
+## Higher-precision measurements
+
+The `precision` module repeats selected measurements with wider arithmetic.
+It is separate from `Analyzer`: compiling it in does not change the ordinary
+measurements, their results or their working path.
+
+| Measurement | Interface |
+| --- | --- |
+| Stereo correlation | `precision::CorrelationAnalyzer` |
+| Average power spectrum | `precision::spectral::SpectrumAnalyzer` |
+| Stereo cross-spectrum | `precision::spectral::CrossSpectrumAnalyzer` |
+| Noise floor, noise by band, effective bits and peak-to-floor ratio of caller-selected quiet passages | `precision::spectral::QuietNoiseAnalyzer`, `QuietNoisePool` |
+| Integrated loudness (native profile) | `precision::loudness::WideLoudnessMeter` |
+
+Each analyzer takes a requested `Precision` and a backend. `Extended80` asks
+for at least the 64-bit significand of x87 extended precision; `DoubleDouble`
+asks for a double-double significand of about 106 bits. Genuine x87 is
+available on native x86-64 GNU/Linux builds. Double-double correlation is
+written in Rust and is available on every target. The spectrum, noise and
+loudness analyzers use native C11 kernels, built on x86-64 and AArch64
+GNU/Linux and macOS (see [Cargo features](#cargo-features)); the spectral
+analyzers can run double-double on AVX2 or NEON vector paths that reproduce
+the scalar double-double results exactly.
+With the `Auto` backend, `Extended80` uses x87 where available and otherwise
+double-double, and double-double spectra use an AVX2 or NEON path when the
+processor supports it. `Auto` never falls back to binary64; an explicit
+request that the build or processor cannot satisfy is a configuration error.
+
+```rust
+use audioscopy::{Encoding, Error, Format};
+use audioscopy::precision::{Backend, CorrelationAnalyzer, Precision};
+
+fn wide_correlation(pcm: &[f64]) -> Result<f64, Error> {
+    let format = Format {
+        sample_rate: 96_000,
+        channels: 2,
+        encoding: Encoding::Float,
+        loudness_roles: None,
+    };
+    let mut analyzer =
+        CorrelationAnalyzer::new(format, Precision::DoubleDouble, Backend::Auto)?;
+    analyzer.push_interleaved(pcm)?;
+    let result = analyzer.finish()?;
+    // result.hi + result.lo carries the wider value; result.backend is the
+    // backend actually used.
+    Ok(result.hi)
+}
+```
+
+Results are returned as binary64 limbs, with a separate exponent for powers,
+so the additional significance is not rounded away; dB and LUFS presentations
+are binary64. Double-double keeps the binary64 exponent range. Wider
+arithmetic reduces rounding error in the computation. It does not recover
+information lost before measurement or remove an estimator's own limits, such
+as spectral leakage. Short-term loudness, loudness range, album results and
+the other measurements have no wider path.
+
+Wider arithmetic costs considerably more time; see
+[docs/performance.md](docs/performance.md#higher-precision-interfaces).
+[docs/measurements.md](docs/measurements.md#optional-higher-precision-interfaces)
+gives the definitions.
+
 ## Where Audioscopy is going
 
 The goal is a general-purpose library for detailed audio measurement, including demanding analytical and metrological applications.
 
 Planned areas of development include:
 
-- **Optional high-precision measurements.** Provide x87 extended-precision paths on x86-64 and portable higher-precision alternatives, such as double-double arithmetic, where independent numerical tests establish a benefit. Callers will be able to choose higher precision for cancellation-sensitive and extreme-dynamic-range measurements while retaining the fast binary64 implementation as the default.
+- **Wider precision for more measurements.** Extend the x87 and double-double paths described in [Higher-precision measurements](#higher-precision-measurements) to further cancellation-sensitive and extreme-dynamic-range measurements where independent numerical tests establish a benefit, with binary64 remaining the ordinary path.
 - **Known-signal measurements.** Analyze distortion (THD, THD+N, IMD and individual harmonics), frequency response, crosstalk, linearity, phase, group delay, impulse response, and aliasing and imaging rejection when suitable reference or test signals are available.
 - **Further architecture optimization.** Continue investigating SIMD and FMA on x86-64 and AArch64 where measured application performance or numerical fidelity justifies the additional implementation.
 
@@ -199,6 +261,30 @@ cargo run --release --example numerical_profile -- all 48000 2 60
 ```
 
 Use `nix develop` before the Cargo commands if you prefer the pinned development environment.
+
+### Cargo features
+
+| Feature | Default | Purpose |
+| --- | --- | --- |
+| `experimental-stereo-spectrum-split` | on | Combined stereo-spectrum pass for the ordinary analyzer; identical results |
+| `experimental-loudness-neon` | on | AArch64 NEON K-weighting in `true-peak`; identical results |
+| `precision` | on | The `precision` module and `CorrelationAnalyzer` |
+| `precision-x87` | on | x87 extended-precision backends on native x86-64 GNU/Linux |
+| `precision-spectrum` | on | Wide spectrum, cross-spectrum and quiet-passage noise analyzers |
+| `precision-loudness` | on | `WideLoudnessMeter` |
+| `experimental-spectral-avx2` | off | AVX2 spectral kernel for the ordinary analyzer |
+| `experimental-spectral-avx512` | off | AVX-512 spectral kernel for the ordinary analyzer |
+
+To choose features, set `default-features = false` and list the ones you
+want.
+
+The `precision-x87`, `precision-spectrum` and `precision-loudness` features
+include native C11 kernels. A default build on x86-64 or AArch64 GNU/Linux or
+macOS therefore needs a C compiler (`cc`, or the compiler named by `CC`). On
+other targets, and when cross compiling, the kernels are not built, the
+affected backends report that they are unavailable, and the build still
+succeeds. Compiler warnings in the kernels are errors only when
+`AUDIOSCOPY_NATIVE_WERROR=1`.
 
 Audioscopy depends directly on `true-peak` for loudness measurements and [RustFFT](https://github.com/ejmahler/RustFFT) for FFT computation. Once both crates are published, applications can depend on Audioscopy directly from the Cargo registry.
 

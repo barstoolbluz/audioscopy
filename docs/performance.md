@@ -6,8 +6,8 @@ results on the reference host, and how much memory analysis uses.
 ## Results
 
 Median wall time and peak process memory for 60 seconds of stereo 24-bit PCM on
-one logical CPU of an AMD Ryzen Threadripper 7970X. Realtime factor is audio
-duration divided by wall time.
+one logical CPU of an x86-64 Linux workstation with AVX2 and AVX-512. Realtime
+factor is audio duration divided by wall time.
 
 | Selection (`numerical_profile` group) | Rate | Wall time | Realtime | Peak RSS |
 |---|---:|---:|---:|---:|
@@ -22,7 +22,11 @@ duration divided by wall time.
 | Correlation, balance, width, mono compatibility (`stereo`) | 768 kHz | 0.323 s | 185x | 26.0 MiB |
 
 Source: native qualification round R5 (checkpoint 5, 2026-11-26). Checkpoint 6
-changed only formatting and lint hygiene, not DSP code.
+changed only formatting and lint hygiene, not DSP code. Checkpoint 13
+(2026-11-27) re-measured the same binary64 path on the same host: all 25
+measurements at 768 kHz took 4.58 s, within 1% of the table. The default
+combined stereo-spectrum pass, added in checkpoint 13, made a stereo-spectrum
+workload 7–10% faster; it was not measured on the workloads in this table.
 
 These figures describe this fixture on this host. Actual throughput depends on
 the hardware, the selected measurements and the audio content.
@@ -61,6 +65,7 @@ cargo run --release --example numerical_profile -- <group> <rate> <channels> <se
 - Each process is pinned to one logical CPU with `taskset`. On the reference
   host this is CPU 1; its SMT sibling (CPU 33) is kept idle as far as possible.
   Pinning does not guarantee physical isolation or a fixed effective frequency.
+- On the AArch64 macOS host, processes are not pinned.
 - Each workload runs one warm-up and five measured repetitions. When two builds
   are compared, each repetition runs both builds as a pair, alternating which
   runs first.
@@ -120,6 +125,29 @@ the FFT size:
 - Allocation failures from Rust's global allocator are not guaranteed to be
   recoverable. Typical formats use far less than the maximum geometry.
 
+## Higher-precision interfaces
+
+Median wall time for 60 seconds of stereo PCM at 768 kHz, from native
+qualification at checkpoint 13 (2026-11-27), with the timing protocol above.
+The binary64 column is the ordinary `Analyzer` average spectrum on the same
+PCM.
+
+| Measurement | Host | Binary64 | x87 | DD portable | DD scalar FMA | DD AVX2 | DD AVX-512 | DD NEON |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Average spectrum | x86-64 | 0.91 s | 9.14 s | 28.3 s | 23.7 s | 16.9 s | 17.8 s | — |
+| Average spectrum | AArch64 | 1.00 s | — | 14.6 s | — | — | — | 11.6 s |
+| Cross-spectrum | x86-64 | — | 10.4 s | 32.7 s | 28.1 s | 21.4 s | 22.6 s | — |
+| Cross-spectrum | AArch64 | — | — | 15.7 s | — | — | — | 12.8 s |
+| Integrated loudness | x86-64 | — | 2.13 s | 10.2 s | 9.38 s | — | — | — |
+| Integrated loudness | AArch64 | — | — | 6.16 s | — | — | — | — |
+
+DD is double-double. A dash means the backend does not exist for that
+measurement or host. Peak memory for the wide average spectrum was 14.7 MiB
+on x86-64 and 13.9–14.0 MiB on AArch64, against 13.2 and 14.3 MiB for the
+binary64 analyzer. The vector double-double backends produce the same limbs as
+scalar double-double; they change only speed. These figures predate the
+default `Auto` selection of AVX2 and NEON, which did not change the kernels.
+
 ## Reference comparisons
 
 The comparison API borrows caller-owned PCM. An empty selection validates input
@@ -154,7 +182,7 @@ loudness implementation reused. No new processor-model selection is added.
 
 `comparison_bench` times distinct demands and all metrics on generated
 nonidentical PCM, excluding generation. The first alignment includes table
-initialization. The root operator kit records 48 and 192 kHz benchmarks on
-each native architecture. There are no measured native throughput claims
-until those runs complete. Existing precision options and default-feature
-behavior are unchanged.
+initialization. Qualification runs it once at 48 and 192 kHz on x86-64 and
+AArch64. Those single runs check that it completes; they are not the median
+timings of this document, so no throughput figures are given for the
+comparisons. The comparisons do not use the optional precision interfaces.
