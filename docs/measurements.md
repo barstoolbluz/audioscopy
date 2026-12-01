@@ -44,6 +44,10 @@ selection:
 All three use the conditioned binary64 K-weighting realization (see
 [K-weighting](#k-weighting)).
 
+The ordinary analyzer computes every measurement in binary64. Separate
+wider-precision analyzers for some measurements are described in
+[Optional higher-precision interfaces](#optional-higher-precision-interfaces).
+
 ## Streaming and errors
 
 Chunk boundaries do not reset analysis; any whole-frame chunk length gives the
@@ -114,8 +118,8 @@ and can underrepresent content that appears only near the endpoints.
 ## Dynamics
 
 - **Limiting** uses sample peaks in rational 50 ms blocks, including a final
-  partial block, within 1 dB of the track maximum. The inventory permits sample
-  peaks instead of block true peaks. An all-silent track reports 0%.
+  partial block, within 1 dB of the track maximum. Sample peaks are used
+  instead of block true peaks. An all-silent track reports 0%.
 - **Flat-topped peaks** are runs of at least 3 samples (relative tolerance 1e-5
   or one integer LSB, whichever is larger). Both neighbouring samples must prove
   a local extremum, and the absolute value must be within 1 dB of the track
@@ -146,8 +150,8 @@ depth, and it does not prove that every lattice position was used.
 
 Effective bits are approximately `-noise_floor_dbfs / (20 log10 2)`. No ideal
 quantizer or full-scale sine correction is applied. The album value uses the
-pooled album noise floor, following the inventory's provisional rule. Zero
-noise does not establish a finite bound on effective bits.
+pooled album noise floor; this album rule is provisional. Zero noise does not
+establish a finite bound on effective bits.
 
 ### Dither
 
@@ -246,6 +250,43 @@ persist its plain fields in any cache format.
   display band.
 - A track with no qualifying quiet data has no spectrum. It never reports an
   invented zero noise measurement.
+
+## Optional higher-precision interfaces
+
+The `precision` module provides separate analyzers that compute selected
+definitions in x87 extended or double-double arithmetic. They do not change
+the ordinary analyzer, its records or its album reducers. Each returns
+non-overlapping binary64 limbs (`hi`, `lo`), with a separate exponent for
+powers; `lo` is the residual of the wider result, not an error bound.
+Logarithmic presentations (dB, LUFS) are computed in binary64.
+Double-double has the binary64 exponent range.
+
+- **Correlation** (`CorrelationAnalyzer`). Stereo Pearson correlation with
+  the ordinary definition and zero-variance convention. Fixed 1,024-frame
+  blocks make the result independent of push boundaries. Double-double
+  requires round-to-nearest and gradual underflow, checked at construction.
+- **Average power spectrum** (`SpectrumAnalyzer`). The FFT length, half-hop
+  sine-of-Hann windows, edge padding, one-sided weights and real-frame and
+  channel normalization of the ordinary average spectrum, with coefficients,
+  transform and sums at the wider precision. It returns linear power per
+  bin, summing to mean-square PCM power, not the dBFS/Hz curve.
+- **Cross-spectrum** (`CrossSpectrumAnalyzer`). Stereo only. Per-channel
+  one-sided auto powers and the real and imaginary parts of conj(L)·R, with
+  the same windows and hop. It is not a delay estimator and does not replace
+  bass width, inter-channel delay or correlation.
+- **Quiet-passage noise** (`QuietNoiseAnalyzer`, `QuietNoisePool`). Noise
+  statistics for passages the caller selects; the automatic quiet detector
+  is not used. Each pool uses one `NoiseView` (unweighted, A or ITU-R 468
+  weighting) and reports overall power and the five ordinary bands. Passages
+  shorter than the configured minimum (0.05–60 s) are not counted. Effective
+  bits and the peak-to-floor ratio are binary64 presentations of the wide
+  floor. Hum, idle tones and dither are not included.
+- **Integrated loudness** (`WideLoudnessMeter`). Native-profile BS.1770
+  integrated loudness with wide filter state and energy, for 3,364–2,822,400
+  Hz and 1–64 channel roles. It returns a typed outcome and the gated energy.
+  Its exact-decimal constants can change a gate decision near a rounded
+  boundary relative to the ordinary meter. Short-term loudness and loudness
+  range have no wide path.
 
 ## Reference-recording comparisons
 
@@ -379,9 +420,9 @@ products; a computed zero without that proof is unavailable. Very deep
 residuals can still lose information in intermediate binary64 arithmetic,
 particularly with extreme within-track amplitude ranges or subnormal products;
 there is no universal numerical floor guarantee. The rational oracle checks
-specific nonzero residuals to about -5421 dB, not all possible PCM. Existing
-optional precision interfaces remain available, with their original feature
-defaults; comparisons themselves use binary64 plus the exact integer test.
+specific nonzero residuals to about -5421 dB, not all possible PCM.
+Comparisons use binary64 plus the exact integer test; they do not use the
+optional precision interfaces.
 
 ### Tonal balance
 
