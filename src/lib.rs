@@ -13,13 +13,14 @@ mod temporal;
 pub use noise_record::{NoiseRecord, NoiseSnapshot, QuietSpectrumRecord};
 pub use report::{Album, AlbumLoudnessMethod, Track};
 use std::fmt;
-pub use stream::{AlbumAnalyzer, Analyzer};
+pub use stream::{AlbumAnalyzer, Analyzer, ContinuousRange};
 /// Decoded loudness channel roles from the shared native loudness core.
 pub use true_peak::loudness::ChannelRole;
 
 /// One selectable measurement from inventory revision 2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub enum Measurement {
     /// EBU Tech 3342 loudness range (LU).
     LoudnessRange,
@@ -106,6 +107,7 @@ impl Measurement {
 
 /// Compact selection. Empty selections perform only input validation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub struct Measurements(u32);
 impl Measurements {
     /// Select all measurements.
@@ -141,6 +143,7 @@ impl Measurements {
 /// values; integer codes must be exactly representable after multiplication
 /// by 2^(bits-1). Floating PCM can exceed nominal full scale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub enum Encoding {
     /// Signed integer PCM (1 through 32 bits, including unsigned PCM decoded
     /// to its equivalent centered signed code).
@@ -151,6 +154,7 @@ pub enum Encoding {
 
 /// Input clock, channel count/order, and original sample representation.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub struct Format {
     /// Sample rate in Hz, 8,000 through 768,000.
     pub sample_rate: u32,
@@ -165,6 +169,7 @@ pub struct Format {
 
 /// Quiet-passage detection settings, fixed during measurement.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub struct Settings {
     /// Maximum per-channel RMS in a 50 ms block for quiet eligibility, dBFS.
     /// Clear transitions are refined using real below-threshold edge frames.
@@ -183,6 +188,7 @@ impl Default for Settings {
 
 /// Frequency weighting of stored noise power (not a quasi-peak detector).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub enum Weighting {
     /// No weighting.
     #[default]
@@ -195,6 +201,7 @@ pub enum Weighting {
 
 /// Noise integration band, clipped to the available Nyquist frequency.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub enum Band {
     /// 20 Hz through 20 kHz.
     #[default]
@@ -207,6 +214,7 @@ pub enum Band {
 
 /// Read-time noise controls; changing either requires no PCM.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub struct NoiseView {
     /// Frequency weighting.
     pub weighting: Weighting,
@@ -218,6 +226,7 @@ pub struct NoiseView {
 /// numeric sentinel. Negative infinity in a *value* is reserved for an exact
 /// zero power/ratio (and positive infinity for a nonzero numerator over zero).
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub enum Outcome<T> {
     /// Computed value.
     Value(T),
@@ -231,6 +240,7 @@ pub enum Outcome<T> {
 
 /// Exact lattice information; no inference about the original mastering depth.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub enum BitDepth {
     /// Exact integer PCM grid result.
     Integer {
@@ -256,6 +266,7 @@ pub enum BitDepth {
 
 /// Dither classification, based on quiet low-level evidence, not proof of provenance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub enum Dither {
     /// Digital silence / no varying dither detected.
     None,
@@ -269,6 +280,7 @@ pub enum Dither {
 
 /// Bass stereo extent.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub enum BassWidth {
     /// Side energy is present throughout the occupied bass bands.
     Full,
@@ -279,6 +291,7 @@ pub enum BassWidth {
 /// Numeric graph point. Time curves use seconds/LUFS; spectrum curves use
 /// Hz/dBFS per Hz (one-sided power density).
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub struct Point {
     /// Independent coordinate.
     pub x: f64,
@@ -288,6 +301,7 @@ pub struct Point {
 
 /// Detected narrow-band tone.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub struct Tone {
     /// Frequency in Hz.
     pub frequency_hz: f64,
@@ -298,6 +312,7 @@ pub struct Tone {
 /// Typed value for a selected measurement. Scalar units are documented on
 /// [`Measurement`]. Approximate values have their own variant.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub enum Value {
     /// Scalar value in the measurement's units.
     Scalar(f64),
@@ -348,6 +363,8 @@ pub enum Error {
     ResourceLimit,
     /// Upstream loudness meter error.
     Loudness(true_peak::loudness::LoudnessError),
+    /// Caller cancelled the operation.
+    Cancelled,
     /// A terminal DSP failure already occurred.
     Failed,
 }
@@ -360,6 +377,7 @@ impl fmt::Display for Error {
             Self::Empty => f.write_str("empty input"),
             Self::ResourceLimit => f.write_str("analysis resource limit exceeded"),
             Self::Loudness(e) => write!(f, "loudness: {e}"),
+            Self::Cancelled => f.write_str("analysis cancelled"),
             Self::Failed => f.write_str("analyzer is terminal after a DSP error"),
         }
     }

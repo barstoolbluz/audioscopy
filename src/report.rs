@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 /// Owned per-file report. No PCM is retained; noise power and curve data can
 /// be read repeatedly. Clone only the individual values required by a caller.
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub struct Track {
     pub(crate) format: Format,
     pub(crate) selection: Measurements,
@@ -63,6 +64,49 @@ impl Track {
             ])
             .then(|| self.quiet.as_ref().map_or(0.0, Spectrum::duration))
     }
+    /// Validate a caller-persisted report before using its statistics. The
+    /// caller must bind the bytes to the input identity and cache version.
+    pub fn validate_cached(&self) -> Result<(), Error> {
+        crate::stream::validate_format(&self.format, self.settings)?;
+        let invalid = || Error::Configuration("invalid cached track statistics");
+        if self.frames == 0 || self.frames > crate::stream::MAX_FRAMES
+            || Measurements::from_bits(self.selection.bits()).is_none()
+            || !self.peak.is_finite() || !(0.0..=16.0).contains(&self.peak)
+            || self.curve.iter().any(|p| !p.x.is_finite() || p.y.is_nan())
+        {
+            return Err(invalid());
+        }
+        for spectrum in [&self.spectrum, &self.quiet].into_iter().flatten() {
+            if spectrum.rate != self.format.sample_rate
+                || spectrum.n < 2 || !spectrum.n.is_power_of_two()
+                || spectrum.sums.len() != spectrum.n / 2 + 1
+                || spectrum.frames == 0 || spectrum.frames > self.frames
+                || spectrum.sums.iter().any(|x| !x.is_finite() || *x < 0.0)
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+
+    /// Reduce a requested row from independently cached reports. Each report
+    /// must contain that row; unrelated selected rows may differ. Continuous
+    /// album loudness range must be supplied by `ContinuousRange` instead.
+    pub fn measure_album(
+        tracks: &[&Self],
+        measurement: Measurement,
+        view: NoiseView,
+    ) -> Result<Outcome<Value>, Error> {
+        let first = tracks.first().ok_or(Error::Empty)?;
+        if tracks.iter().any(|t| !t.selection.contains(measurement) || t.settings != first.settings) {
+            return Err(Error::Album("cached album row requires matching settings and row coverage"));
+        }
+        if measurement == Measurement::LoudnessRange && tracks.len() > 1 {
+            return Err(Error::Album("continuous album LRA requires ordered PCM"));
+        }
+        Ok(measure(tracks, Measurements::new(&[measurement]), measurement, view, first.range, true))
+    }
+
     /// Read a measurement. Weighting/band affect noise-derived values only;
     /// this method does not decode, FFT, or mutate the report.
     pub fn measure(&self, measurement: Measurement, view: NoiseView) -> Outcome<Value> {

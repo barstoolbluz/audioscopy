@@ -851,3 +851,57 @@ fn quiet_requantized_pcm_keeps_supported_integer_grid() {
         assert_requantized_grid(p, 0, dynamic);
     }
 }
+
+#[test]
+fn explicit_null_policy_preserves_exact_api_and_reuses_evidence() {
+    use audioscopy::comparison::{measure_pair_statistics, SameAudioPolicy};
+    let f = Format { encoding: Encoding::Integer(24), ..format(48000, 1) };
+    let a: Vec<_> = fixture(48000, 192000, 1, |i| i).into_iter()
+        .map(|x| quantize_pcm(x, 24)).collect();
+    let b: Vec<_> = a.iter().map(|&x| quantize_pcm(x * 10_f64.powf(-6.0 / 20.0), 24)).collect();
+    let both = Measurements::new(&[M::SameAudio, M::NullDepth]);
+    let exact = Measurements::new(&[M::SameAudio]);
+    let null = Measurements::new(&[M::NullDepth]);
+    let p = pair(&f, &a, &b);
+    assert_eq!(compare(p, exact).unwrap().same_audio, Outcome::Value(SameAudio::Different));
+    let (expected, _) = direct_pcm_oracle(&a, &b, 48000);
+    assert!(expected < -110.0 && expected.is_finite());
+    let permissive = SameAudioPolicy::new(expected + 2.0, 0.001).unwrap();
+    let strict = SameAudioPolicy::new(expected - 2.0, 0.001).unwrap();
+    assert!(SameAudioPolicy::new(f64::NAN, 0.001).is_err());
+    assert!(SameAudioPolicy::new(-100.0, -0.01).is_err());
+    let mut cached = measure_pair_statistics(p, null, &|| false).unwrap();
+    cached.merge(measure_pair_statistics(p, exact, &|| false).unwrap()).unwrap();
+    close(value(cached.report().null_depth_db.clone()), expected, 0.1);
+    let SameAudio::SameAfterGain { gain } = value(cached.same_audio_with_policy(permissive)) else {
+        panic!("rounded positive gain was not recognized");
+    };
+    close(gain, 10_f64.powf(-6.0 / 20.0), 1e-7);
+    assert_eq!(cached.same_audio_with_policy(strict), Outcome::Value(SameAudio::Different));
+    let cold = measure_pair_statistics(p, both, &|| false).unwrap();
+    assert_eq!(cold.same_audio_with_policy(permissive), cached.same_audio_with_policy(permissive));
+    assert_eq!(cached.report_for(exact).null_depth_db, Outcome::NotRequested);
+    assert!(matches!(cached.report_for(exact).alignment, Outcome::Value(_)));
+    let copy = measure_pair_statistics(pair(&f, &a, &a), both, &|| false).unwrap();
+    assert_eq!(copy.same_audio_with_policy(strict), Outcome::Value(SameAudio::Same));
+    let scaled: Vec<_> = a.iter().map(|&x| x * 2.0).collect();
+    let gain_copy = measure_pair_statistics(pair(&f, &a, &scaled), both, &|| false).unwrap();
+    assert_eq!(gain_copy.same_audio_with_policy(strict), Outcome::Value(SameAudio::SameAfterGain { gain: 2.0 }));
+    let inverted: Vec<_> = a.iter().map(|&x| -x).collect();
+    let inverted = measure_pair_statistics(pair(&f, &a, &inverted), both, &|| false).unwrap();
+    assert_eq!(inverted.same_audio_with_policy(permissive), Outcome::Value(SameAudio::Different));
+    let silence = vec![0.0; a.len()];
+    let unrelated = measure_pair_statistics(pair(&f, &a, &silence), both, &|| false).unwrap();
+    assert!(matches!(unrelated.same_audio_with_policy(permissive), Outcome::CantTell(_) | Outcome::Value(SameAudio::Different)));
+    // Simulate converted equality: original clocks differ, so native identity
+    // is not evidence even if the common-clock values are exactly equal.
+    let mut converted = measure_pair_statistics(pair(&f, &a, &a), both, &|| false).unwrap();
+    converted.mark_original_rate_mismatch();
+    assert_eq!(converted.same_audio_with_policy(strict), Outcome::Value(SameAudio::SameWithinNull));
+    let report = audioscopy::comparison::compare_album_statistics(vec![
+        copy.with_same_audio_policy(permissive), converted.with_same_audio_policy(permissive),
+        cold.with_same_audio_policy(permissive),
+    ], exact).unwrap();
+    let counts = value(report.same_audio);
+    assert_eq!((counts.same, counts.same_after_gain, counts.total), (2, 1, 3));
+}

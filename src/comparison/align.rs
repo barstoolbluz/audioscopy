@@ -1292,7 +1292,8 @@ fn strongest_channel(a: Recording<'_>, center: usize, half: usize, conditioning:
     best
 }
 
-pub(super) fn estimate(pair: Pair<'_>) -> Result<Model, &'static str> {
+pub(super) fn estimate(pair: Pair<'_>, cancelled: &dyn Fn() -> bool) -> Result<Model, &'static str> {
+    if cancelled() { return Err("analysis cancelled"); }
     let a = pair.reference;
     let b = pair.recording;
     if a.format.channels != b.format.channels {
@@ -1353,9 +1354,11 @@ pub(super) fn estimate(pair: Pair<'_>) -> Result<Model, &'static str> {
         }
     }
     if !near_zero {
-        let groups: Vec<_> = (1..=7)
-            .map(|k| coarse_group(pair, a.frames() / 8 * k, ratio, stride, a_scale, b_scale))
-            .collect();
+        let mut groups = Vec::with_capacity(7);
+        for k in 1..=7 {
+            if cancelled() { return Err("analysis cancelled"); }
+            groups.push(coarse_group(pair, a.frames() / 8 * k, ratio, stride, a_scale, b_scale));
+        }
         anchors = consensus(&groups, midpoint, rate, stride)?;
     }
     if anchors.len() < 3 {
@@ -1374,6 +1377,7 @@ pub(super) fn estimate(pair: Pair<'_>) -> Result<Model, &'static str> {
     let sampler = Interpolator::new();
     let mut refined = Vec::new();
     for anchor in anchors {
+        if cancelled() { return Err("analysis cancelled"); }
         let local = Local {
             pair,
             anchor,
@@ -1500,7 +1504,8 @@ pub(super) fn estimate(pair: Pair<'_>) -> Result<Model, &'static str> {
     Ok(model)
 }
 
-pub(super) fn drift(pair: Pair<'_>, model: &Model) -> Result<Outcome<f64>, Error> {
+pub(super) fn drift(pair: Pair<'_>, model: &Model, cancelled: &dyn Fn() -> bool) -> Result<Outcome<f64>, Error> {
+    super::check_cancelled(cancelled)?;
     if model.exact {
         return Ok(if model.speed_known {
             Outcome::Value(0.0)
@@ -1576,6 +1581,7 @@ pub(super) fn drift(pair: Pair<'_>, model: &Model) -> Result<Outcome<f64>, Error
     let mut peak_delta = 0.0_f64;
     let mut error = 0.0_f64;
     for center in (start..end).step_by(hop) {
+        super::check_cancelled(cancelled)?;
         // Keep the selected channel fixed over the scan. A change of
         // channel-specific phase must not be mistaken for a timing jump.
         let local = Local {

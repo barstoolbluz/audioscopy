@@ -98,10 +98,14 @@ impl Window {
 // conditioning scale is removed before merging; a very deep quiet track
 // does not get accidentally weighted equally to a loud one.
 #[derive(Clone, Copy)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct NullEnergy {
     reference_db: f64,
     residual_db: f64,
     resolved: bool,
+    // Track-only evidence. Album pooling uses energy, not an averaged gain.
+    pub(super) gain: Option<f64>,
+    pub(super) swapped: bool,
 }
 impl NullEnergy {
     pub(super) fn empty() -> Self {
@@ -109,6 +113,8 @@ impl NullEnergy {
             reference_db: f64::NEG_INFINITY,
             residual_db: f64::NEG_INFINITY,
             resolved: true,
+            gain: None,
+            swapped: false,
         }
     }
     pub(super) fn depth(self) -> f64 {
@@ -125,6 +131,7 @@ impl NullEnergy {
         self.reference_db = log_add(self.reference_db, other.reference_db);
         self.residual_db = log_add(self.residual_db, other.residual_db);
         self.resolved &= other.resolved;
+        self.gain = None;
     }
 }
 fn log_add(a: f64, b: f64) -> f64 {
@@ -271,6 +278,7 @@ pub(super) fn residual(
     pair: Pair<'_>,
     model: &align::Model,
     windows: bool,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<(NullEnergy, Outcome<ResidualSummary>)>, Error> {
     let a = pair.reference;
     let b = pair.recording;
@@ -280,6 +288,7 @@ pub(super) fn residual(
     let mut peak_b = 0.0_f64;
     let mut anchor = (0.0_f64, 0.0_f64);
     for i in model.start..model.end {
+        if i % 4096 == 0 { super::check_cancelled(cancelled)?; }
         for c in 0..a.format.channels {
             let x = a.sample(i, c);
             let y = model.sample(b, i, c);
@@ -300,6 +309,7 @@ pub(super) fn residual(
     let mut bb = Sum::default();
     let mut br = Sum::default();
     for i in model.start..model.end {
+        if i % 4096 == 0 { super::check_cancelled(cancelled)?; }
         for c in 0..a.format.channels {
             let x = a.sample(i, c) / a_scale;
             let y = model.sample(b, i, c) / b_scale;
@@ -325,6 +335,7 @@ pub(super) fn residual(
     // A nonzero value of anchor_a is necessary for a nontrivial exact gain.
     let mut exact = integer && anchor.0 != 0.0;
     for i in model.start..model.end {
+        if i % 4096 == 0 { super::check_cancelled(cancelled)?; }
         for c in 0..a.format.channels {
             let raw_a = a.sample(i, c);
             let raw_b = model.sample(b, i, c);
@@ -354,10 +365,24 @@ pub(super) fn residual(
     // unless the significand proof passed. Fractional comparisons describe
     // the specified evaluator, not an unknowable continuous waveform.
     let resolved = exact || residual_db != f64::NEG_INFINITY || !integer;
+    // The fitted coefficient maps normalized B to normalized A. Invert it
+    // and restore the conditioning scales for the reported A-to-B gain.
+    // Use the exponent difference if an intermediate ratio is out of range.
+    let coefficient = a0 / b0 + delta;
+    let ratio = (b_scale / a_scale) / coefficient;
+    let gain = if ratio.is_finite() && ratio != 0.0 {
+        ratio
+    } else if coefficient.is_finite() && coefficient != 0.0 {
+        coefficient.signum() * (b_scale.log2() - a_scale.log2() - coefficient.abs().log2()).exp2()
+    } else {
+        f64::NAN
+    };
     let stats = NullEnergy {
         reference_db,
         residual_db,
         resolved,
+        gain: (gain.is_finite() && gain != 0.0).then_some(gain),
+        swapped: model.swapped,
     };
     let summary = match rolling {
         None => Outcome::NotRequested,

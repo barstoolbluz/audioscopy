@@ -13,6 +13,7 @@ use std::cmp::Ordering;
 /// One comparison measurement. Existing single-recording selections are unchanged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub enum Measurement {
     /// Residual-to-reference energy after alignment and a common scalar gain.
     NullDepth,
@@ -22,7 +23,7 @@ pub enum Measurement {
     Speed,
     /// Global polarity and stereo channel order.
     PolarityAndChannels,
-    /// Exact decoded sample identity, with or without a positive gain.
+    /// Exact decoded identity; retained statistics also support explicit null policy.
     SameAudio,
     /// Album-relative change in integrated track loudness.
     TrackLevels,
@@ -48,6 +49,7 @@ impl Measurement {
 
 /// An independent comparison selection; the default is empty.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub struct Measurements(u8);
 
 impl Measurements {
@@ -107,6 +109,7 @@ impl Recording<'_> {
 
 /// Provenance of reference A, asserted by the caller rather than inferred from PCM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub enum ReferenceSource {
     /// Digital timebase appropriate for relative drift measurement.
     Digital,
@@ -140,6 +143,7 @@ impl Pair<'_> {
 
 /// Original decoded duration comparison, independent of selected measurements.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub struct Duration {
     /// Sample rate in Hz.
     pub sample_rate: u32,
@@ -157,6 +161,7 @@ impl Duration {
 
 /// Speed of B relative to A. Positive means faster playback / shorter duration.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub struct Speed {
     /// Relative playback speed in percent (zero means equal speed).
     pub percent: f64,
@@ -168,6 +173,7 @@ pub struct Speed {
 
 /// Global polarity and stereo channel mapping of B relative to A.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub enum PolarityAndChannels {
     /// Same channel order and polarity.
     Same,
@@ -181,26 +187,52 @@ pub enum PolarityAndChannels {
     Mixed,
 }
 
-/// Exact decoded sample comparison, without alignment, trimming or tolerance.
+/// Native identity or caller-policy aligned equivalence. The exact APIs never
+/// emit `SameWithinNull`.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub enum SameAudio {
     /// Identical binary64 bit patterns in order (including signed zeros).
     Same,
-    /// Exact positive proportionality or exact rounded binary64 multiplication.
+    /// Positive gain-only match, exact or within the explicit null policy.
     SameAfterGain {
-        /// Linear amplitude gain from A to B, rounded to binary64 for an exact rational ratio.
+        /// Linear amplitude gain from A to B (exact ratio or fitted reciprocal).
         gain: f64,
     },
-    /// Neither exact test passed.
+    /// Neither applicable identity/equivalence test passed.
     Different,
+    /// Aligned null passes the caller's threshold and unity-gain tolerance.
+    /// This is NOT a statement of bit identity.
+    SameWithinNull,
+}
+
+/// Caller-selected equivalence criteria. No default threshold is implied.
+/// Alignment uses the existing affine clock and overlap admission. Polarity
+/// inversion and channel exchange are not positive gain-only equivalence.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SameAudioPolicy {
+    maximum_null_db: f64,
+    unity_gain_tolerance_db: f64,
+}
+impl SameAudioPolicy {
+    /// A null at or below `maximum_null_db` qualifies; a fitted gain within
+    /// `unity_gain_tolerance_db` of 0 dB is reported as same, not bit-identical.
+    pub fn new(maximum_null_db: f64, unity_gain_tolerance_db: f64) -> Result<Self, Error> {
+        if !maximum_null_db.is_finite() || maximum_null_db >= 0.0
+            || !unity_gain_tolerance_db.is_finite() || unity_gain_tolerance_db < 0.0 {
+            return Err(Error::Configuration("invalid same-audio null/gain policy"));
+        }
+        Ok(Self { maximum_null_db, unity_gain_tolerance_db })
+    }
 }
 
 /// Album same-audio count. Gain-only matches are included separately.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub struct SameAudioCount {
-    /// Bit-identical pairs.
+    /// Bit-identical and (in policy mode) unity-gain aligned matches.
     pub same: usize,
-    /// Additional exact positive gain-only pairs.
+    /// Additional positive gain-only pairs.
     pub same_after_gain: usize,
     /// Number of supplied pairs.
     pub total: usize,
@@ -208,6 +240,7 @@ pub struct SameAudioCount {
 
 /// Rolling null-depth summary in dB relative to A's energy in each window.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub struct ResidualSummary {
     /// Median (lower empirical quantile).
     pub median_db: f64,
@@ -221,6 +254,7 @@ pub struct ResidualSummary {
 
 /// One spectral difference bin. Positive means more energy in B after matching.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub struct TonalBin {
     /// Frequency in Hz.
     pub frequency_hz: f64,
@@ -230,6 +264,7 @@ pub struct TonalBin {
 
 /// Loudness normalization used by the tonal comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub enum TonalNormalization {
     /// Integrated native BS.1770 loudness.
     IntegratedLoudness,
@@ -241,6 +276,7 @@ pub enum TonalNormalization {
 
 /// A numerical full-resolution spectral difference curve and its strongest material bin.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub struct TonalBalance {
     /// Gain added to B in dB to match A, or explicit unavailability.
     pub gain_db: Outcome<f64>,
@@ -254,6 +290,7 @@ pub struct TonalBalance {
 
 /// Support actually compared by the alignment-dependent residual measurements.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub struct AlignmentSupport {
     /// Affine delay at the reference midpoint, B frames minus A frames.
     pub midpoint_delay_frames: f64,
@@ -267,6 +304,7 @@ pub struct AlignmentSupport {
 
 /// All selected single-pair results. Unselected fields are `NotRequested`.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub struct TrackComparison {
     /// Original durations, even when no measurements are selected.
     pub duration: Duration,
@@ -292,6 +330,7 @@ pub struct TrackComparison {
 
 /// Album values for the supplied ordered set of pairs. No track pairing is inferred.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub struct AlbumComparison {
     /// Original duration agreement for each pair, in caller order.
     pub durations: Vec<Duration>,
@@ -484,14 +523,152 @@ fn same_audio(pair: Pair<'_>) -> SameAudio {
     })
 }
 
-struct PairWork {
+/// Sufficient statistics for selective track and album comparison caching.
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
+pub struct PairStatistics {
+    selection: Measurements,
     report: TrackComparison,
     energy: Option<energy::NullEnergy>,
     tonal: Option<tonal::PairTonal>,
     loudness: Option<tonal::LoudnessPair>,
 }
 
-fn analyze(pair: Pair<'_>, selection: Measurements, album: bool) -> Result<PairWork, Error> {
+impl PairStatistics {
+    /// Selection that produced the retained sufficient statistics.
+    pub fn selection(&self) -> Measurements { self.selection }
+
+    /// Borrow the complete selected track report.
+    pub fn report(&self) -> &TrackComparison { &self.report }
+
+    /// Merge disjoint additional rows for the same ordered pair and clock.
+    /// The caller must verify source identity and reference provenance.
+    pub fn merge(&mut self, additional: Self) -> Result<(), Error> {
+        if self.report.duration != additional.report.duration
+            || self.selection.bits() & additional.selection.bits() != 0 {
+            return Err(Error::Configuration("incompatible cached pair extension"));
+        }
+        let requested = additional.selection;
+        use Measurement as M;
+        macro_rules! merge_row {
+            ($row:ident, $field:ident) => {
+                if requested.contains(M::$row) { self.report.$field = additional.report.$field; }
+            };
+        }
+        merge_row!(NullDepth, null_depth_db);
+        merge_row!(TonalBalance, tonal_balance);
+        merge_row!(Speed, speed);
+        merge_row!(PolarityAndChannels, polarity_and_channels);
+        merge_row!(SameAudio, same_audio);
+        merge_row!(TrackLevels, track_levels_db);
+        merge_row!(TimingDrift, timing_drift_percent);
+        merge_row!(ResidualOverTime, residual_over_time);
+        if !matches!(additional.report.alignment, Outcome::NotRequested) {
+            self.report.alignment = additional.report.alignment;
+        }
+        if requested.contains(M::NullDepth) || self.energy.is_none() { self.energy = additional.energy; }
+        if additional.tonal.is_some() { self.tonal = additional.tonal; }
+        if self.loudness.is_none() { self.loudness = additional.loudness; }
+        self.selection = Measurements::from_bits(self.selection.bits() | requested.bits());
+        Ok(())
+    }
+
+    /// Record negative native identity evidence for unlike original clocks.
+    /// This does not decide tolerance-based equivalence on the common clock.
+    pub fn mark_original_rate_mismatch(&mut self) {
+        if self.selection.contains(Measurement::SameAudio) {
+            self.report.same_audio = Outcome::Value(SameAudio::Different);
+        }
+    }
+
+    /// Supply an identity result measured on the original decoded clock.
+    /// Only the same-audio row is replaced; comparison statistics stay intact.
+    pub fn set_original_same_audio(&mut self, outcome: Outcome<SameAudio>) {
+        if self.selection.contains(Measurement::SameAudio) {
+            self.report.same_audio = outcome;
+        }
+    }
+
+    /// Derive a policy result from native identity and cached null evidence.
+    /// Requires SameAudio and NullDepth in the raw selection. Call only on
+    /// raw statistics, after native identity has replaced converted identity.
+    pub fn same_audio_with_policy(&self, policy: SameAudioPolicy) -> Outcome<SameAudio> {
+        match &self.report.same_audio {
+            Outcome::Value(SameAudio::Different) => {},
+            other => return other.clone(),
+        }
+        let depth = match &self.report.null_depth_db {
+            Outcome::Value(value) => *value,
+            Outcome::CantTell(reason) => return Outcome::CantTell(reason.clone()),
+            Outcome::NotApplicable => return Outcome::NotApplicable,
+            Outcome::NotRequested => return cant("same-audio null evidence was not measured"),
+        };
+        if depth.is_nan() { return cant("invalid same-audio null evidence"); }
+        if depth > policy.maximum_null_db { return Outcome::Value(SameAudio::Different); }
+        let Some(energy) = self.energy else { return cant("missing same-audio gain evidence"); };
+        if energy.swapped { return Outcome::Value(SameAudio::Different); }
+        let Some(gain) = energy.gain else { return cant("unresolved same-audio gain"); };
+        if gain < 0.0 { return Outcome::Value(SameAudio::Different); }
+        if (20.0 * gain.log10()).abs() <= policy.unity_gain_tolerance_db {
+            Outcome::Value(SameAudio::SameWithinNull)
+        } else {
+            Outcome::Value(SameAudio::SameAfterGain { gain })
+        }
+    }
+
+    /// Project a raw record into a policy-specific report for album reduction.
+    /// Persist the raw record, never this projection: policies can change.
+    pub fn with_same_audio_policy(mut self, policy: SameAudioPolicy) -> Self {
+        self.report.same_audio = self.same_audio_with_policy(policy);
+        self
+    }
+
+    /// Return only requested rows, preserving typed outcomes and alignment support.
+    pub fn report_for(&self, selection: Measurements) -> TrackComparison {
+        let mut r = self.report.clone();
+        use Measurement as M;
+        macro_rules! mask {
+            ($row:ident, $field:ident) => {
+                if !selection.contains(M::$row) { r.$field = Outcome::NotRequested; }
+            };
+        }
+        mask!(NullDepth, null_depth_db);
+        mask!(TonalBalance, tonal_balance);
+        mask!(Speed, speed);
+        mask!(PolarityAndChannels, polarity_and_channels);
+        mask!(SameAudio, same_audio);
+        mask!(TrackLevels, track_levels_db);
+        mask!(TimingDrift, timing_drift_percent);
+        mask!(ResidualOverTime, residual_over_time);
+        if !selection.any(&[M::NullDepth, M::SameAudio, M::Speed, M::PolarityAndChannels, M::TimingDrift, M::ResidualOverTime]) {
+            r.alignment = Outcome::NotRequested;
+        }
+        r
+    }
+}
+
+pub(super) fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
+    if cancelled() { Err(Error::Cancelled) } else { Ok(()) }
+}
+
+/// Measure a pair once and retain the statistics needed for both track and
+/// album results. Cancellation is cooperative during long comparison stages.
+pub fn measure_pair_statistics(
+    pair: Pair<'_>,
+    selection: Measurements,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<PairStatistics, Error> {
+    check_cancelled(cancelled)?;
+    pair.validate()?;
+    let mut work = analyze(pair, selection, true, cancelled)?;
+    if let Some(spectra) = &work.tonal {
+        work.report.tonal_balance = Outcome::Value(spectra.track(work.loudness.as_ref().and_then(|x| x.delta())));
+    }
+    check_cancelled(cancelled)?;
+    Ok(work)
+}
+
+fn analyze(pair: Pair<'_>, selection: Measurements, album: bool, cancelled: &dyn Fn() -> bool) -> Result<PairStatistics, Error> {
+    check_cancelled(cancelled)?;
     use Measurement as M;
     let mut report = TrackComparison {
         duration: duration(pair),
@@ -506,13 +683,14 @@ fn analyze(pair: Pair<'_>, selection: Measurements, album: bool) -> Result<PairW
         alignment: Outcome::NotRequested,
     };
     report.same_audio = requested(selection, M::SameAudio, || Outcome::Value(same_audio(pair)));
+    check_cancelled(cancelled)?;
     let need_tonal = selection.contains(M::TonalBalance);
     let need_levels = album && selection.contains(M::TrackLevels);
     let (tonal, loudness) = if need_tonal || need_levels {
-        let loudness = tonal::loudness_pair(pair)?;
+        let loudness = tonal::loudness_pair(pair, cancelled)?;
         let delta = loudness.delta();
         let spectra = if need_tonal {
-            Some(tonal::PairTonal::new(pair))
+            Some(tonal::PairTonal::new(pair, cancelled)?)
         } else {
             None
         };
@@ -525,6 +703,7 @@ fn analyze(pair: Pair<'_>, selection: Measurements, album: bool) -> Result<PairW
     } else {
         (None, None)
     };
+    check_cancelled(cancelled)?;
     let drift =
         selection.contains(M::TimingDrift) && pair.reference_source == ReferenceSource::Digital;
     if selection.contains(M::TimingDrift) && !drift {
@@ -539,18 +718,18 @@ fn analyze(pair: Pair<'_>, selection: Measurements, album: bool) -> Result<PairW
             M::ResidualOverTime,
         ])
     {
-        match align::estimate(pair) {
+        match align::estimate(pair, cancelled) {
             Ok(model) => {
                 report.alignment = Outcome::Value(model.support());
                 report.speed = requested(selection, M::Speed, || model.speed());
                 report.polarity_and_channels =
                     requested(selection, M::PolarityAndChannels, || model.polarity());
                 if drift {
-                    report.timing_drift_percent = align::drift(pair, &model)?;
+                    report.timing_drift_percent = align::drift(pair, &model, cancelled)?;
                 }
                 if selection.any(&[M::NullDepth, M::ResidualOverTime]) {
                     let result =
-                        energy::residual(pair, &model, selection.contains(M::ResidualOverTime))?;
+                        energy::residual(pair, &model, selection.contains(M::ResidualOverTime), cancelled)?;
                     match result {
                         Some((stats, windows)) => {
                             report.null_depth_db =
@@ -585,7 +764,9 @@ fn analyze(pair: Pair<'_>, selection: Measurements, album: bool) -> Result<PairW
             }
         }
     }
-    Ok(PairWork {
+    check_cancelled(cancelled)?;
+    Ok(PairStatistics {
+        selection,
         report,
         energy,
         tonal,
@@ -597,7 +778,7 @@ fn analyze(pair: Pair<'_>, selection: Measurements, album: bool) -> Result<PairW
 /// Input validation is performed even for an empty selection.
 pub fn compare(pair: Pair<'_>, selection: Measurements) -> Result<TrackComparison, Error> {
     pair.validate()?;
-    Ok(analyze(pair, selection, false)?.report)
+    Ok(analyze(pair, selection, false, &|| false)?.report)
 }
 
 fn all_values<T: Clone>(
@@ -605,14 +786,18 @@ fn all_values<T: Clone>(
     get: impl Fn(&TrackComparison) -> &Outcome<T>,
 ) -> Outcome<Vec<T>> {
     let mut values = Vec::with_capacity(tracks.len());
+    let mut not_applicable = 0;
     for track in tracks {
         match get(track) {
             Outcome::Value(value) => values.push(value.clone()),
             Outcome::CantTell(reason) => return Outcome::CantTell(reason.clone()),
-            _ => return cant("one or more paired tracks have no applicable value"),
+            Outcome::NotApplicable => not_applicable += 1,
+            Outcome::NotRequested => return cant("paired track measurement missing"),
         }
     }
-    Outcome::Value(values)
+    if not_applicable == tracks.len() { Outcome::NotApplicable }
+    else if not_applicable != 0 { cant("one or more paired tracks have no applicable value") }
+    else { Outcome::Value(values) }
 }
 fn reduce<T: Clone, U>(
     tracks: &[TrackComparison],
@@ -622,7 +807,8 @@ fn reduce<T: Clone, U>(
     match all_values(tracks, get) {
         Outcome::Value(v) => Outcome::Value(f(v)),
         Outcome::CantTell(s) => Outcome::CantTell(s),
-        _ => unreachable!(),
+        Outcome::NotApplicable => Outcome::NotApplicable,
+        Outcome::NotRequested => Outcome::NotRequested,
     }
 }
 
@@ -634,7 +820,6 @@ pub fn compare_album(
     pairs: &[Pair<'_>],
     selection: Measurements,
 ) -> Result<AlbumComparison, Error> {
-    use Measurement as M;
     let first = pairs.first().ok_or(Error::Empty)?;
     for &pair in pairs {
         pair.validate()?;
@@ -644,7 +829,23 @@ pub fn compare_album(
             ));
         }
     }
-    let mut tracks = Vec::with_capacity(pairs.len());
+    reduce_album(pairs.iter().map(|&pair| analyze(pair, selection, true, &|| false)), selection)
+}
+
+/// Reduce caller-paired, already measured sufficient statistics. This does not
+/// reopen or reanalyze audio. Records must cover the requested rows at one
+/// common comparison rate.
+pub fn compare_album_statistics(
+    records: Vec<PairStatistics>,
+    selection: Measurements,
+) -> Result<AlbumComparison, Error> {
+    reduce_album(records.into_iter().map(Ok), selection)
+}
+
+fn reduce_album(records: impl IntoIterator<Item = Result<PairStatistics, Error>>, selection: Measurements) -> Result<AlbumComparison, Error> {
+    use Measurement as M;
+    let mut rate = None;
+    let mut tracks = Vec::new();
     let mut pooled_energy = energy::NullEnergy::empty();
     let mut tonal = selection
         .contains(M::TonalBalance)
@@ -653,9 +854,21 @@ pub fn compare_album(
     let mut loudness = selection
         .any(&[M::TonalBalance, M::TrackLevels])
         .then(tonal::AlbumLoudness::new);
-    for &pair in pairs {
-        let work = analyze(pair, selection, true)?;
-        if let Some(value) = work.energy {
+    for work in records {
+        let work = work?;
+        let clock = work.report.duration.sample_rate;
+        if work.selection.bits() & selection.bits() != selection.bits()
+            || rate.is_some_and(|r| r != clock) {
+            return Err(Error::Album("cached pair coverage or comparison rate differs"));
+        }
+        rate = Some(clock);
+        if selection.contains(M::TonalBalance) && work.tonal.is_none() {
+            return Err(Error::Album("cached pair has no tonal statistics"));
+        }
+        if selection.any(&[M::TonalBalance, M::TrackLevels]) && work.loudness.is_none() {
+            return Err(Error::Album("cached pair has no loudness statistics"));
+        }
+        if let Some(value) = work.energy.filter(|_| selection.contains(M::NullDepth)) {
             pooled_energy.merge(value);
         }
         if let (Some(album), Some(track)) = (&mut tonal, work.tonal) {
@@ -671,6 +884,7 @@ pub fn compare_album(
         }
         tracks.push(work.report);
     }
+    if tracks.is_empty() { return Err(Error::Empty); }
     let album_delta = match loudness {
         Some(album) => album.finish()?,
         None => None,
@@ -722,7 +936,7 @@ pub fn compare_album(
                 &tracks,
                 |t| &t.same_audio,
                 |v| SameAudioCount {
-                    same: v.iter().filter(|x| matches!(x, SameAudio::Same)).count(),
+                    same: v.iter().filter(|x| matches!(x, SameAudio::Same | SameAudio::SameWithinNull)).count(),
                     same_after_gain: v
                         .iter()
                         .filter(|x| matches!(x, SameAudio::SameAfterGain { .. }))

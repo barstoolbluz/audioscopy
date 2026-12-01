@@ -704,6 +704,57 @@ impl Analyzer {
     }
 }
 
+/// Continuous album LRA only. Unlike `AlbumAnalyzer`, this does not
+/// recalculate individual track rows when the caller already has them cached.
+#[derive(Default)]
+pub struct ContinuousRange {
+    meter: Option<LoudnessRangeMeter>,
+    clock: Option<(u32, Vec<ChannelRole>)>,
+    mixed: bool,
+}
+impl ContinuousRange {
+    /// Start another track in programme order. A different clock/layout makes
+    /// continuous LRA unavailable, without affecting other album rows.
+    pub fn begin_track(&mut self, format: &Format) -> Result<(), Error> {
+        validate_format(format, Settings::default())?;
+        let clock = (format.sample_rate, roles(format)?);
+        match &self.clock {
+            None => {
+                self.meter = Some(range_meter(format)?);
+                self.clock = Some(clock);
+            }
+            Some(previous) if *previous != clock => {
+                self.meter = None;
+                self.mixed = true;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Feed the current track's PCM in order.
+    pub fn push_interleaved(&mut self, samples: &[f64]) -> Result<(), Error> {
+        if self.clock.is_none() {
+            return Err(Error::Album("begin a track before pushing album PCM"));
+        }
+        if let Some(meter) = &mut self.meter {
+            meter.push_interleaved(samples)?;
+        }
+        Ok(())
+    }
+
+    /// Report a continuous album range or a reason why it is unavailable.
+    pub fn finish(self) -> Result<Outcome<Value>, Error> {
+        if self.mixed {
+            return Ok(unavailable("continuous album LRA requires matching sample rates and channel roles"));
+        }
+        let meter = self.meter.ok_or(Error::Empty)?;
+        Ok(meter.finalize()?.finite_lu().map_or_else(
+            || unavailable("no eligible short-term loudness windows"), scalar,
+        ))
+    }
+}
+
 /// Ordered album measurement with a single decode per track. This additionally
 /// maintains one continuous loudness-range meter across same-clock/role track
 /// boundaries. If rate/layout changes, continuous LRA is unavailable; other

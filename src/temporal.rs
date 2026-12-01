@@ -164,6 +164,7 @@ impl Grid {
 }
 
 #[derive(Default)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Stereo {
     count: u64,
     origin_l: f64,

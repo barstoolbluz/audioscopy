@@ -38,6 +38,7 @@ fn accumulate_power(bins: &[C], power: &mut [f64]) {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Spectrum {
     pub rate: u32,
     pub n: usize,

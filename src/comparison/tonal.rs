@@ -8,7 +8,7 @@ use true_peak::loudness::{
     LoudnessProfile, DEFAULT_LOUDNESS_STORAGE_LIMIT_BYTES,
 };
 
-fn loudness(recording: Recording<'_>) -> Result<Option<LoudnessMeasurement>, Error> {
+fn loudness(recording: Recording<'_>, cancelled: &dyn Fn() -> bool) -> Result<Option<LoudnessMeasurement>, Error> {
     let format = recording.format;
     let roles = match &format.loudness_roles {
         Some(roles) => roles.clone(),
@@ -26,11 +26,13 @@ fn loudness(recording: Recording<'_>) -> Result<Option<LoudnessMeasurement>, Err
     )?;
     // A bounded push avoids large temporary allocations in upstream metering.
     for pcm in recording.samples.chunks(16384 * format.channels) {
+        super::check_cancelled(cancelled)?;
         meter.push_interleaved(pcm)?;
     }
     Ok(Some(meter.finalize()?))
 }
 
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct LoudnessPair {
     reference: Option<LoudnessMeasurement>,
     recording: Option<LoudnessMeasurement>,
@@ -43,10 +45,10 @@ impl LoudnessPair {
         )
     }
 }
-pub(super) fn loudness_pair(pair: Pair<'_>) -> Result<LoudnessPair, Error> {
+pub(super) fn loudness_pair(pair: Pair<'_>, cancelled: &dyn Fn() -> bool) -> Result<LoudnessPair, Error> {
     Ok(LoudnessPair {
-        reference: loudness(pair.reference)?,
-        recording: loudness(pair.recording)?,
+        reference: loudness(pair.reference, cancelled)?,
+        recording: loudness(pair.recording, cancelled)?,
     })
 }
 
@@ -91,6 +93,7 @@ impl AlbumLoudness {
     }
 }
 
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 struct LogSpectrum {
     rate: u32,
     n: usize,
@@ -107,7 +110,7 @@ fn log_add(a: f64, b: f64) -> f64 {
     }
 }
 impl LogSpectrum {
-    fn new(recording: Recording<'_>) -> Self {
+    fn new(recording: Recording<'_>, cancelled: &dyn Fn() -> bool) -> Result<Self, Error> {
         let rate = recording.format.sample_rate;
         let channels = recording.format.channels;
         let mut engine =
@@ -116,10 +119,14 @@ impl LogSpectrum {
         // unconditioned bin squares would underflow. No full PCM copy.
         let scale = align::scale(recording.samples);
         if scale == 1.0 {
-            engine.push(recording.samples);
+            for pcm in recording.samples.chunks(4096 * channels) {
+                super::check_cancelled(cancelled)?;
+                engine.push(pcm);
+            }
         } else {
             let mut block = Vec::with_capacity(4096 * channels);
             for pcm in recording.samples.chunks(4096 * channels) {
+                super::check_cancelled(cancelled)?;
                 block.clear();
                 block.extend(pcm.iter().map(|x| x / scale));
                 engine.push(&block);
@@ -128,7 +135,7 @@ impl LogSpectrum {
         engine.flush();
         let s = engine.spectrum;
         let adjustment = 20.0 * scale.log10();
-        Self {
+        Ok(Self {
             rate,
             n: s.n,
             frames: s.frames,
@@ -137,7 +144,7 @@ impl LogSpectrum {
                 .into_iter()
                 .map(|p| 10.0 * p.log10() + adjustment)
                 .collect(),
-        }
+        })
     }
     fn merge(&mut self, other: Self) -> Result<(), Error> {
         debug_assert_eq!((self.rate, self.n), (other.rate, other.n));
@@ -156,16 +163,17 @@ impl LogSpectrum {
     }
 }
 
+#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct PairTonal {
     a: LogSpectrum,
     b: LogSpectrum,
 }
 impl PairTonal {
-    pub(super) fn new(pair: Pair<'_>) -> Self {
-        Self {
-            a: LogSpectrum::new(pair.reference),
-            b: LogSpectrum::new(pair.recording),
-        }
+    pub(super) fn new(pair: Pair<'_>, cancelled: &dyn Fn() -> bool) -> Result<Self, Error> {
+        Ok(Self {
+            a: LogSpectrum::new(pair.reference, cancelled)?,
+            b: LogSpectrum::new(pair.recording, cancelled)?,
+        })
     }
     pub(super) fn track(&self, loudness_delta: Option<f64>) -> TonalBalance {
         difference(&self.a, &self.b, loudness_delta)

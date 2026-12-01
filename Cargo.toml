@@ -11,6 +11,8 @@ keywords = ["audio", "analysis", "measurement", "dsp"]
 categories = ["multimedia::audio"]
 
 [features]
+# Optional caller-owned persistence of sufficient statistics.
+persistence = ["dep:serde", "true-peak/persistence"]
 # On by default; opt out with default-features = false and list the
 # features you want.
 #
@@ -47,5 +49,11 @@ precision-loudness = ["precision"]
 [dependencies]
 # Cargo uses the sibling during local development and the registry version
 # after publication. Publish true-peak 0.1.0 first.
-true-peak = { version = "=0.1.0", path = "../true-peak" }
+true-peak = { version = "=0.1.0" }
+serde = { version = "1", features = ["derive"], optional = true }
 rustfft = "=6.4.1"
+
+# Standalone development uses the sibling repository. A consuming workspace
+# supplies its own patch at the workspace root.
+[patch.crates-io]
+true-peak = { path = "../true-peak" }
