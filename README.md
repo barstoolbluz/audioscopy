@@ -10,7 +10,7 @@ The library operates on decoded PCM. Applications supply samples and receive str
 
 ## What Audioscopy measures
 
-Audioscopy currently provides 25 selectable measurements for tracks and albums.
+Audioscopy provides 25 selectable single-recording measurements for tracks and albums, plus eight independently selectable reference-recording comparisons.
 
 | Category | Measurements |
 | --- | --- |
@@ -133,18 +133,52 @@ Every measurement returns a typed `Outcome`: `Value`, `NotRequested`, `NotApplic
 
 Spectrum curves report one-sided power density in dBFS/Hz, and loudness curves report LUFS against time. The library returns numerical curve data for applications to display or process. It does not render graphs.
 
+## Comparing recordings against A
+
+The additive `comparison` module borrows decoded PCM for the duration of a
+comparison. The caller supplies track pairs, a common sample rate and the
+reference provenance. It does not decode, infer album membership or return
+resampled audio. The original streaming API and its selection mask are
+unchanged.
+
+```rust
+use audioscopy::{Encoding, Format};
+use audioscopy::comparison::{compare, Measurement, Measurements, Pair,
+    Recording, ReferenceSource};
+
+let format = Format {
+    sample_rate: 48000, channels: 1, encoding: Encoding::Float,
+    loudness_roles: None,
+};
+let a = [0.25, -0.5, 0.125];
+let b = [0.125, -0.25, 0.0625];
+let pair = Pair {
+    reference: Recording { format: &format, samples: &a },
+    recording: Recording { format: &format, samples: &b },
+    reference_source: ReferenceSource::Digital,
+};
+let report = compare(pair, Measurements::new(&[Measurement::SameAudio])).unwrap();
+```
+
+Use `compare_album(&pairs, selection)` for album reducers. `Duration` exposes
+original frame counts even for an empty selection. The comparison selection
+has eight bits, separate from the existing 25 measurements. See
+[measurement definitions](docs/measurements.md#reference-recording-comparisons)
+for the alignment search bounds, exact rounded-product and rational-gain
+semantics, phase-ambiguity checks, and the unweighted 1–40 Hz drift fixtures
+and numerical limits.
+
 ## Where Audioscopy is going
 
 The goal is a general-purpose library for detailed audio measurement, including demanding analytical and metrological applications.
 
 Planned areas of development include:
 
-- **Comparative analysis.** Align recordings in time and gain, estimate sample-rate and speed differences, detect polarity inversion and channel swaps, measure null depth and residual energy, compare tonal balance, and quantify timing drift. This will support comparisons of different masters, encodes, transfers and processing chains.
 - **Optional high-precision measurements.** Provide x87 extended-precision paths on x86-64 and portable higher-precision alternatives, such as double-double arithmetic, where independent numerical tests establish a benefit. Callers will be able to choose higher precision for cancellation-sensitive and extreme-dynamic-range measurements while retaining the fast binary64 implementation as the default.
 - **Known-signal measurements.** Analyze distortion (THD, THD+N, IMD and individual harmonics), frequency response, crosstalk, linearity, phase, group delay, impulse response, and aliasing and imaging rejection when suitable reference or test signals are available.
 - **Further architecture optimization.** Continue investigating SIMD and FMA on x86-64 and AArch64 where measured application performance or numerical fidelity justifies the additional implementation.
 
-The current release analyzes PCM from a single recording or an ordered album. Direct DSD-domain analysis, reference-recording comparison and known-test-signal analysis are not yet implemented. Audio decoding and presentation remain the responsibility of the caller.
+The library analyzes PCM from a single recording, an ordered album or caller-paired reference recordings. Direct DSD-domain analysis and known-test-signal analysis are not yet implemented. Audio decoding and presentation remain the responsibility of the caller.
 
 ## Building from source
 

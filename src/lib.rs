@@ -1,6 +1,7 @@
 //! Selective, streaming measurements of decoded, interleaved PCM.
 //! No decoder, file I/O, UI, or application-specific types are required.
 #![warn(missing_docs)]
+pub mod comparison;
 mod noise_record;
 #[cfg(feature = "precision")]
 pub mod precision;

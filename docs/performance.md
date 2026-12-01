@@ -119,3 +119,42 @@ the FFT size:
   loudness range uses the live native meter.
 - Allocation failures from Rust's global allocator are not guaranteed to be
   recoverable. Typical formats use far less than the maximum geometry.
+
+## Reference comparisons
+
+The comparison API borrows caller-owned PCM. An empty selection validates input
+and reports durations, with no DSP. Exact identity needs no spectral or clock
+work. Tonal balance and track levels share integrated-only loudness; tonal
+balance uses the existing spectrum. Clock-dependent metrics share one affine
+fit per pair. Null depth alone avoids storing rolling windows; the rolling
+summary retains scalar ratios, not residual PCM. Album spectral accumulation
+retains a pooled pair of spectra, not one spectrum per track. A bounded
+clock-observability check uses the retained anchors and at most 35 short
+local fits when nonlinear timing needs independent support. Only after a
+clock rejection, a narrow integer-grid fallback checks the existing anchors
+with up to five direct residual evaluations per anchor, plus the ordinary
+support and mapping checks. It neither searches again nor resamples a full
+recording. The full 2 ms local timing scan runs only when requested against a
+digital reference with a resolved clock trend; it tracks the previous fit
+rather than repeatedly searching broad lag ranges.
+It reuses one small observation workspace and evaluates the interpolation
+value and its phase derivative in a shared tap traversal.
+
+The fractional-delay phase table is immutable and initialized once per process
+(approximately 8 MiB). Each fractional sample costs 256 taps; integer-aligned
+residual sampling uses direct sample access. Exact gain/identity alignment
+bypasses the phase table; nonexact clock validation can need the derivative
+at integer as well as fractional positions. The residual algorithm makes three
+passes over aligned support rather than storing transformed PCM. This can be
+expensive at high sample rates, many channels, or with drift selected. Clock
+search uses a fixed number of global anchors and bounded local searches;
+rolling-window and upstream loudness storage have explicit limits. All new
+code is portable binary64 Rust, with the existing ISA-selected spectrum and
+loudness implementation reused. No new processor-model selection is added.
+
+`comparison_bench` times distinct demands and all metrics on generated
+nonidentical PCM, excluding generation. The first alignment includes table
+initialization. The root operator kit records 48 and 192 kHz benchmarks on
+each native architecture. There are no measured native throughput claims
+until those runs complete. Existing precision options and default-feature
+behavior are unchanged.
